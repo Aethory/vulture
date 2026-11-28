@@ -7,14 +7,22 @@ use crate::ui::{fmt_bytes, fmt_gb, fmt_uptime};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
+
+/// How often the live vitals are refreshed.
+const VITALS_EVERY: Duration = Duration::from_secs(1);
+/// How often free disk space is re-measured (enumerating volumes is not free).
+const DISK_EVERY: Duration = Duration::from_secs(5);
 
 pub struct DashboardTab {
     working: bool,
     empty_bin: bool,
     rx: Option<Receiver<scanner::CleanReport>>,
     done: Option<scanner::CleanReport>,
-    note: Option<String>,
+    vitals_at: Instant,
+    disk_at: Instant,
+    disk: (f64, f64),
 }
 
 impl Default for DashboardTab {
@@ -24,7 +32,9 @@ impl Default for DashboardTab {
             empty_bin: false,
             rx: None,
             done: None,
-            note: None,
+            vitals_at: Instant::now() - VITALS_EVERY,
+            disk_at: Instant::now() - DISK_EVERY,
+            disk: (0.0, 0.0),
         }
     }
 }
@@ -33,7 +43,6 @@ impl DashboardTab {
     fn start_smart_clean(&mut self, include_bin: bool) {
         self.working = true;
         self.done = None;
-        self.note = None;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
 
@@ -97,14 +106,21 @@ impl DashboardTab {
         theme::subtitle(ui, "Your machine at a glance — and the button that feeds Vulture.");
         ui.add_space(14.0);
 
-        // Live vitals
-        sys.refresh_memory();
-        sys.refresh_cpu_usage();
+        // Live vitals — sampled, not per-frame.
+        if self.vitals_at.elapsed() >= VITALS_EVERY {
+            sys.refresh_memory();
+            sys.refresh_cpu_usage();
+            self.vitals_at = Instant::now();
+        }
+        if self.disk_at.elapsed() >= DISK_EVERY {
+            self.disk = disk_free();
+            self.disk_at = Instant::now();
+        }
         let cpu = sys.global_cpu_usage();
         let mem_used = sys.used_memory();
         let mem_total = sys.total_memory();
         let uptime = System::uptime().unwrap_or(0);
-        let (free_gb, total_gb) = disk_free();
+        let (free_gb, total_gb) = self.disk;
 
         ui.horizontal(|ui| {
             theme::stat_tile(ui, "CPU", &format!("{cpu:.0}%"), "global load", theme::INK);
@@ -160,8 +176,14 @@ impl DashboardTab {
                     );
                 });
 
-                // Right side: lifetime counter plate
+                // Right side: lifetime counter plate — the number counts up.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let id = ui.make_persistent_id("lifetime-freed");
+                    let target = config.total_bytes_cleaned as f32;
+                    let shown = ui
+                        .ctx()
+                        .animate_value_with_time(id, target, 0.9)
+                        .max(0.0) as u64;
                     egui::Frame::new()
                         .fill(theme::INK)
                         .corner_radius(egui::CornerRadius::same(8))
@@ -169,7 +191,7 @@ impl DashboardTab {
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    egui::RichText::new(fmt_gb(config.total_bytes_cleaned))
+                                    egui::RichText::new(fmt_gb(shown))
                                         .font(egui::FontId::proportional(26.0))
                                         .strong()
                                         .color(accent),
@@ -187,7 +209,7 @@ impl DashboardTab {
         });
         ui.add_space(10.0);
 
-        // Report / notes
+        // Report
         if let Some(report) = &self.done {
             theme::success_banner(
                 ui,
@@ -210,9 +232,6 @@ impl DashboardTab {
                     }
                 });
             }
-        }
-        if let Some(note) = &self.note {
-            theme::info_banner(ui, note);
         }
         ui.add_space(14.0);
 
@@ -242,6 +261,7 @@ impl DashboardTab {
     }
 }
 
+/// Free / total space on the system drive, in gigabytes.
 fn disk_free() -> (f64, f64) {
     let disks = match Disks::new_with_refreshed_list() {
         Ok(d) => d,
@@ -260,5 +280,3 @@ fn disk_free() -> (f64, f64) {
         None => (0.0, 0.0),
     }
 }
-
-

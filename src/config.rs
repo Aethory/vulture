@@ -16,6 +16,8 @@ pub struct Config {
     pub clean_runs: u64,
     /// Accent palette: "amber" | "teal" | "violet"
     pub accent: String,
+    /// Draw the trailing cursor ring and click ripples.
+    pub cursor_fx: bool,
 }
 
 impl Default for Config {
@@ -27,6 +29,7 @@ impl Default for Config {
             total_bytes_cleaned: 0,
             clean_runs: 0,
             accent: "amber".to_string(),
+            cursor_fx: true,
         }
     }
 }

@@ -171,37 +171,38 @@ impl CleanerTab {
                         let scans = self.scans.as_mut().unwrap();
                         for scan in scans.iter_mut() {
                             let mut checked = self.checked.contains(&scan.id);
-                            let response = ui.checkbox(
-                                &mut checked,
-                                egui::RichText::new(&scan.label).strong().color(theme::INK),
-                            );
-                            if response.changed() {
-                                if checked {
-                                    self.checked.insert(scan.id);
-                                } else {
-                                    self.checked.remove(&scan.id);
-                                }
-                            }
                             ui.horizontal(|ui| {
-                                ui.add_space(26.0);
-                                ui.label(egui::RichText::new(&scan.description).small().color(theme::MUTED));
+                                let response = ui.checkbox(
+                                    &mut checked,
+                                    egui::RichText::new(&scan.label).strong().color(theme::INK),
+                                );
+                                if response.changed() {
+                                    if checked {
+                                        self.checked.insert(scan.id);
+                                    } else {
+                                        self.checked.remove(&scan.id);
+                                    }
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        egui::RichText::new(fmt_bytes(scan.bytes))
+                                            .font(egui::FontId::proportional(14.0))
+                                            .strong()
+                                            .color(theme::INK),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("{} items", scan.items.len()))
+                                            .small()
+                                            .color(theme::MUTED),
+                                    );
+                                    if scan.needs_admin {
+                                        theme::tag(ui, "admin");
+                                    }
+                                });
                             });
                             ui.horizontal(|ui| {
                                 ui.add_space(26.0);
-                                ui.label(
-                                    egui::RichText::new(fmt_bytes(scan.bytes))
-                                        .font(egui::FontId::proportional(13.0))
-                                        .strong()
-                                        .color(theme::INK),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("· {} items", scan.items.len()))
-                                        .small()
-                                        .color(theme::MUTED),
-                                );
-                                if scan.needs_admin {
-                                    theme::tag(ui, "admin");
-                                }
+                                ui.label(egui::RichText::new(&scan.description).small().color(theme::MUTED));
                             });
                             if let Some(err) = &scan.error {
                                 ui.horizontal(|ui| {
@@ -244,6 +245,17 @@ impl CleanerTab {
                         egui::RichText::new(format!("across {items} files · {} categories", self.checked.len()))
                             .color(theme::MUTED),
                     );
+                    ui.add_space(10.0);
+
+                    // How much of everything we found this plan covers.
+                    let total: u64 = self
+                        .scans
+                        .as_ref()
+                        .map(|scans| scans.iter().map(|s| s.bytes).sum())
+                        .unwrap_or(0);
+                    if total > 0 {
+                        theme::meter(ui, bytes as f32 / total as f32, accent, "clean-plan");
+                    }
                     ui.add_space(12.0);
 
                     if self.busy {

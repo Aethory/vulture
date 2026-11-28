@@ -2,7 +2,6 @@
 
 use crate::core::disk::{self, DiskReport};
 use crate::theme;
-use crate::ui::memory::brutal_bar;
 use crate::ui::fmt_bytes;
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
@@ -45,11 +44,20 @@ impl DiskTab {
     pub fn show(&mut self, ui: &mut egui::Ui, accent: egui::Color32) {
         // Poll worker.
         if let Some(rx) = &self.rx {
-            if let Ok(report) = rx.try_recv() {
-                self.report = Some(report);
-                self.analyzing = false;
-                self.rx = None;
-                self.cancel = None;
+            match rx.try_recv() {
+                Ok(report) => {
+                    self.report = Some(report);
+                    self.analyzing = false;
+                    self.rx = None;
+                    self.cancel = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // The worker died — don't spin forever.
+                    self.analyzing = false;
+                    self.rx = None;
+                    self.cancel = None;
+                }
             }
         }
         if self.analyzing {
@@ -130,7 +138,7 @@ impl DiskTab {
                                 );
                             });
                         });
-                        brutal_bar(ui, folder.size as f32 / max as f32, accent);
+                        theme::meter(ui, folder.size as f32 / max as f32, accent, &folder.path);
                         ui.add_space(6.0);
                     }
                     if report.folders.len() > 14 {

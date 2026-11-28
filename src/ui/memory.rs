@@ -1,14 +1,35 @@
 //! RAM Booster tab — working-set trim + process triage.
 
-use crate::core::memory::{self, MemoryStats};
+use crate::core::memory::{self, MemoryStats, ProcInfo};
 use crate::theme;
 use crate::ui::{fmt_bytes, fmt_gb, fmt_uptime};
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
 use sysinfo::System;
+
+/// How often the worker publishes a fresh snapshot.
+const REFRESH: Duration = Duration::from_millis(2_500);
+/// How often the worker checks for commands.
+const TICK: Duration = Duration::from_millis(120);
+
+enum Command {
+    Boost,
+    Refresh,
+    Kill(ProcInfo),
+}
+
+enum Action {
+    Boosted(usize),
+    Ended(String, Result<(), String>),
+}
 
 pub struct MemoryTab {
     stats: Option<MemoryStats>,
-    sys_side: Instant,
+    stats_rx: Option<Receiver<MemoryStats>>,
+    action_rx: Option<Receiver<Action>>,
+    cmd_tx: Option<Sender<Command>>,
+    boosting: bool,
     boost_note: Option<String>,
     kill_error: Option<String>,
     confirm_kill: Option<(u32, Instant)>,
@@ -18,7 +39,10 @@ impl Default for MemoryTab {
     fn default() -> Self {
         Self {
             stats: None,
-            sys_side: Instant::now() - std::time::Duration::from_secs(10),
+            stats_rx: None,
+            action_rx: None,
+            cmd_tx: None,
+            boosting: false,
             boost_note: None,
             kill_error: None,
             confirm_kill: None,
@@ -27,16 +51,123 @@ impl Default for MemoryTab {
 }
 
 impl MemoryTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, sys: &mut System, accent: egui::Color32) {
-        if self.sys_side.elapsed() >= std::time::Duration::from_secs(2) {
-            self.stats = Some(memory::collect(sys));
-            self.sys_side = Instant::now();
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+    /// Start the background sampler. It owns its own `System` so the UI
+    /// thread never has to walk the process table.
+    fn start_worker(&mut self) {
+        let (stats_tx, stats_rx) = mpsc::channel::<MemoryStats>();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
+        let (act_tx, act_rx) = mpsc::channel::<Action>();
+        self.stats_rx = Some(stats_rx);
+        self.cmd_tx = Some(cmd_tx);
+        self.action_rx = Some(act_rx);
+
+        thread::spawn(move || {
+            let mut sys = match System::new() {
+                Ok(sys) => sys,
+                Err(_) => return,
+            };
+            // Prime the CPU sampler so the very first reading is not a lie.
+            sys.refresh_cpu_usage();
+            let mut ticker = Instant::now();
+
+            loop {
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    match cmd {
+                        Command::Boost => {
+                            let trimmed = memory::boost(&sys);
+                            let _ = act_tx.send(Action::Boosted(trimmed));
+                            let stats = memory::collect(&mut sys);
+                            if stats_tx.send(stats).is_err() {
+                                return;
+                            }
+                        }
+                        Command::Kill(proc) => {
+                            let name = proc.name.clone();
+                            let result = memory::kill(&proc);
+                            let _ = act_tx.send(Action::Ended(name, result));
+                            let stats = memory::collect(&mut sys);
+                            if stats_tx.send(stats).is_err() {
+                                return;
+                            }
+                        }
+                        Command::Refresh => {
+                            let stats = memory::collect(&mut sys);
+                            if stats_tx.send(stats).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if ticker.elapsed() >= REFRESH {
+                    let stats = memory::collect(&mut sys);
+                    if stats_tx.send(stats).is_err() {
+                        return;
+                    }
+                    ticker = Instant::now();
+                }
+
+                thread::sleep(TICK);
+            }
+        });
+    }
+
+    fn request_boost(&mut self) {
+        if let Some(tx) = &self.cmd_tx {
+            if tx.send(Command::Boost).is_ok() {
+                self.boosting = true;
+                self.kill_error = None;
+            }
+        }
+    }
+
+    fn request_kill(&mut self, proc: ProcInfo) {
+        if let Some(tx) = &self.cmd_tx {
+            if tx.send(Command::Kill(proc)).is_ok() {
+                self.kill_error = None;
+            }
+        }
+    }
+
+    fn request_refresh(&mut self) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(Command::Refresh);
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, accent: egui::Color32) {
+        if self.cmd_tx.is_none() {
+            self.start_worker();
+        }
+
+        // Pull the latest snapshot.
+        if let Some(rx) = &self.stats_rx {
+            if let Ok(stats) = rx.try_recv() {
+                self.stats = Some(stats);
+            }
+        }
+
+        // Handle worker replies.
+        if let Some(rx) = &self.action_rx {
+            while let Ok(action) = rx.try_recv() {
+                match action {
+                    Action::Boosted(trimmed) => {
+                        self.boosting = false;
+                        self.boost_note = Some(format!("Working sets trimmed on {trimmed} processes."));
+                    }
+                    Action::Ended(name, Ok(())) => {
+                        self.boost_note = Some(format!("Ended '{name}'."));
+                    }
+                    Action::Ended(_, Err(e)) => {
+                        self.kill_error = Some(e);
+                    }
+                }
+            }
         }
 
         // Clear a stale confirm after 3 seconds.
         if let Some((_, at)) = self.confirm_kill {
-            if at.elapsed() > std::time::Duration::from_secs(3) {
+            if at.elapsed() > Duration::from_secs(3) {
                 self.confirm_kill = None;
             }
         }
@@ -45,12 +176,12 @@ impl MemoryTab {
         theme::subtitle(ui, "Flush what's cached for speed — ending tasks is on you.");
         ui.add_space(14.0);
 
-        let stats = match &self.stats {
-            Some(s) => s.clone(),
-            None => {
+        let Some(stats) = self.stats.clone() else {
+            ui.horizontal(|ui| {
                 ui.spinner();
-                return;
-            }
+                ui.label(egui::RichText::new("Reading the process table…").strong().color(theme::INK));
+            });
+            return;
         };
 
         let fraction = stats.used_bytes as f32 / stats.total_bytes.max(1) as f32;
@@ -72,7 +203,7 @@ impl MemoryTab {
                         .color(theme::INK),
                     );
                     ui.add_space(8.0);
-                    brutal_bar(ui, fraction, accent);
+                    theme::meter(ui, fraction, accent, "memory");
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         theme::stat_tile(ui, "CPU", &format!("{:.0}%", stats.cpu_percent), "global", theme::INK);
@@ -93,10 +224,13 @@ impl MemoryTab {
                         .color(theme::MUTED),
                     );
                     ui.add_space(10.0);
-                    if theme::primary_button(ui, "⚡ Boost now", accent).clicked() {
-                        let trimmed = memory::boost(sys);
-                        self.boost_note = Some(format!("Working sets trimmed on {trimmed} processes."));
-                        self.kill_error = None;
+                    if self.boosting {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Trimming…").strong().color(theme::INK));
+                        });
+                    } else if theme::primary_button(ui, "⚡ Boost now", accent).clicked() {
+                        self.request_boost();
                     }
                     if let Some(note) = &self.boost_note {
                         ui.add_space(8.0);
@@ -117,8 +251,7 @@ impl MemoryTab {
                     theme::section_label(ui, "Memory hogs — top 40");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::ghost_button(ui, "↻ Refresh").clicked() {
-                            self.stats = Some(memory::collect(sys));
-                            self.sys_side = Instant::now();
+                            self.request_refresh();
                         }
                     });
                 });
@@ -127,7 +260,7 @@ impl MemoryTab {
                 egui::Grid::new("proc-grid")
                     .num_columns(4)
                     .spacing([18.0, 6.0])
-                    .striped(true)
+                    .striped(false)
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("PROCESS").small().strong().color(theme::MUTED));
                         ui.label(egui::RichText::new("MEMORY").small().strong().color(theme::MUTED));
@@ -155,7 +288,8 @@ impl MemoryTab {
                                     .font(egui::FontId::monospace(12.0))
                                     .color(theme::MUTED),
                             );
-                            let waiting = matches!(&self.confirm_kill, Some((pid, _)) if *pid == proc.pid);
+                            let waiting =
+                                matches!(&self.confirm_kill, Some((pid, _)) if *pid == proc.pid);
                             let label = if waiting { "CONFIRM END?" } else { "END TASK" };
                             let clicked = if waiting {
                                 theme::danger_button(ui, label).clicked()
@@ -173,13 +307,7 @@ impl MemoryTab {
                             if clicked {
                                 if waiting {
                                     self.confirm_kill = None;
-                                    match memory::kill(sys, proc) {
-                                        Ok(()) => {
-                                            self.boost_note = Some(format!("Ended '{}'.", proc.name));
-                                            self.stats = Some(memory::collect(sys));
-                                        }
-                                        Err(e) => self.kill_error = Some(e),
-                                    }
+                                    self.request_kill(proc.clone());
                                 } else {
                                     self.confirm_kill = Some((proc.pid, Instant::now()));
                                     self.kill_error = None;
@@ -198,22 +326,5 @@ fn truncate(s: &str, max: usize) -> String {
         format!("{}…", s.chars().take(max - 1).collect::<String>())
     } else {
         s.to_string()
-    }
-}
-
-/// Chunky ink-bordered progress bar — pure egui painting.
-pub fn brutal_bar(ui: &mut egui::Ui, fraction: f32, accent: egui::Color32) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(4), theme::CARD_HI);
-    painter.rect_stroke(rect, egui::CornerRadius::same(4), egui::Stroke::new(2.0, theme::INK), egui::StrokeKind::Middle);
-    let inner_w = (rect.width() - 4.0) * fraction.clamp(0.0, 1.0);
-    if inner_w > 2.0 {
-        let fill = egui::Rect::from_min_size(
-            rect.min + egui::vec2(2.0, 2.0),
-            egui::vec2(inner_w, rect.height() - 4.0),
-        );
-        painter.rect_filled(fill, egui::CornerRadius::same(2), accent);
     }
 }

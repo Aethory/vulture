@@ -2,14 +2,20 @@
 
 use crate::core::schedule;
 use crate::theme;
-use crate::ui::startup::toggle_switch;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
 pub struct SchedulerTab {
     enabled: Option<bool>,
     message: Option<(bool, String)>,
     logs: Vec<PathBuf>,
     open_log: Option<(String, String)>,
+    /// Result of the last background `schtasks` call.
+    rx: Option<Receiver<Result<(), String>>>,
+    /// What the user asked for while the task was running.
+    pending: Option<bool>,
+    busy: bool,
 }
 
 impl Default for SchedulerTab {
@@ -19,6 +25,9 @@ impl Default for SchedulerTab {
             message: None,
             logs: Vec::new(),
             open_log: None,
+            rx: None,
+            pending: None,
+            busy: false,
         }
     }
 }
@@ -41,9 +50,60 @@ impl SchedulerTab {
             .unwrap_or_default();
     }
 
+    /// `schtasks` can take a moment — never run it on the UI thread.
+    fn run_task(&mut self, enable: bool) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.pending = Some(enable);
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        thread::spawn(move || {
+            let result = if enable {
+                schedule::enable()
+            } else {
+                schedule::disable()
+            };
+            let _ = tx.send(result);
+        });
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, accent: egui::Color32) {
         if self.enabled.is_none() {
             self.refresh();
+        }
+
+        // Collect the background task result.
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.busy = false;
+                    self.rx = None;
+                    let wanted = self.pending.take().unwrap_or(false);
+                    self.message = Some(match result {
+                        Ok(()) => (
+                            true,
+                            if wanted {
+                                "Task registered — Vulture will sweep daily at 02:30.".to_string()
+                            } else {
+                                "Task removed. Vulture will only clean when you ask.".to_string()
+                            },
+                        ),
+                        Err(e) => (false, e),
+                    });
+                    self.refresh();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.busy = false;
+                    self.rx = None;
+                    self.message = Some((false, "The scheduler call failed unexpectedly.".to_string()));
+                }
+            }
+        }
+        if self.busy {
+            ui.ctx().request_repaint();
         }
 
         theme::heading(ui, "Auto Clean");
@@ -80,22 +140,15 @@ impl SchedulerTab {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let enabled = self.enabled.unwrap_or(false);
                     let mut on = enabled;
-                    if toggle_switch(ui, &mut on, accent, enabled).clicked() {
-                        let result = if on { schedule::enable() } else { schedule::disable() };
-                        self.message = Some(match result {
-                            Ok(()) => (
-                                true,
-                                if on {
-                                    "Task registered — Vulture will sweep daily at 02:30.".to_string()
-                                } else {
-                                    "Task removed. Vulture will only clean when you ask.".to_string()
-                                },
-                            ),
-                            Err(e) => (false, e),
-                        });
-                        self.refresh();
+                    if theme::toggle_switch(ui, &mut on, accent).clicked() {
+                        // Optimistically flip so the switch feels immediate.
+                        self.enabled = Some(on);
+                        self.run_task(on);
                     }
                     ui.add_space(10.0);
+                    if self.busy {
+                        ui.spinner();
+                    }
                     theme::tag(ui, if enabled { "Scheduled" } else { "Off" });
                 });
             });
