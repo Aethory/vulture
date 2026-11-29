@@ -3,20 +3,11 @@
 use crate::core::startup::{self, StartupEntry};
 use crate::theme;
 
+#[derive(Default)]
 pub struct StartupTab {
     entries: Option<Vec<StartupEntry>>,
     error: Option<String>,
     note: Option<String>,
-}
-
-impl Default for StartupTab {
-    fn default() -> Self {
-        Self {
-            entries: None,
-            error: None,
-            note: None,
-        }
-    }
 }
 
 impl StartupTab {

@@ -28,7 +28,6 @@ impl BrowserInfo {
     pub fn cache_size(&self) -> u64 {
         dir_size(&self.cache_dirs)
     }
-
 }
 
 fn dir_size(paths: &[PathBuf]) -> u64 {
@@ -78,14 +77,24 @@ fn chrome_family(name: &'static str, user_data: PathBuf) -> BrowserInfo {
         }
     }
 
-    BrowserInfo { name, data_root: user_data, profiles, cache_dirs, cookie_files, history_files }
+    BrowserInfo {
+        name,
+        data_root: user_data,
+        profiles,
+        cache_dirs,
+        cookie_files,
+        history_files,
+    }
 }
 
 fn firefox() -> BrowserInfo {
     let roaming = env::var("APPDATA").unwrap_or_default();
     let local = env::var("LOCALAPPDATA").unwrap_or_default();
     let roaming_root = PathBuf::from(&roaming).join("Mozilla").join("Firefox");
-    let local_profiles = PathBuf::from(&local).join("Mozilla").join("Firefox").join("Profiles");
+    let local_profiles = PathBuf::from(&local)
+        .join("Mozilla")
+        .join("Firefox")
+        .join("Profiles");
 
     let mut profiles = Vec::new();
     let mut cache_dirs = Vec::new();
@@ -133,11 +142,17 @@ fn firefox() -> BrowserInfo {
 /// Opera keeps a single hard-coded profile directly inside "Opera Stable".
 fn opera() -> BrowserInfo {
     let roaming = env::var("APPDATA").unwrap_or_default();
-    let root = PathBuf::from(&roaming).join("Opera Software").join("Opera Stable");
+    let root = PathBuf::from(&roaming)
+        .join("Opera Software")
+        .join("Opera Stable");
     BrowserInfo {
         name: "Opera",
         data_root: root.clone(),
-        profiles: if root.exists() { vec![root.clone()] } else { Vec::new() },
+        profiles: if root.exists() {
+            vec![root.clone()]
+        } else {
+            Vec::new()
+        },
         cache_dirs: vec![
             root.join("Cache"),
             root.join("Code Cache"),
@@ -152,11 +167,26 @@ pub fn detect_all() -> Vec<BrowserInfo> {
     let local = env::var("LOCALAPPDATA").unwrap_or_default();
 
     vec![
-        chrome_family("Google Chrome", PathBuf::from(&local).join("Google").join("Chrome").join("User Data")),
-        chrome_family("Microsoft Edge", PathBuf::from(&local).join("Microsoft").join("Edge").join("User Data")),
+        chrome_family(
+            "Google Chrome",
+            PathBuf::from(&local)
+                .join("Google")
+                .join("Chrome")
+                .join("User Data"),
+        ),
+        chrome_family(
+            "Microsoft Edge",
+            PathBuf::from(&local)
+                .join("Microsoft")
+                .join("Edge")
+                .join("User Data"),
+        ),
         chrome_family(
             "Brave",
-            PathBuf::from(&local).join("BraveSoftware").join("Brave-Browser").join("User Data"),
+            PathBuf::from(&local)
+                .join("BraveSoftware")
+                .join("Brave-Browser")
+                .join("User Data"),
         ),
         opera(),
         firefox(),
@@ -186,7 +216,7 @@ fn trash_best_effort(path: &Path) -> Result<(u64, u64), String> {
     if trash::delete(path).is_ok() {
         return Ok((1, size));
     }
-    // Fallback: browser may hold a few locked files — remove what we can.
+    // Fallback: browser may hold a few locked files — trash what we can.
     let mut removed = 0u64;
     let mut freed = 0u64;
     if path.is_dir() {
@@ -200,8 +230,17 @@ fn trash_best_effort(path: &Path) -> Result<(u64, u64), String> {
                 freed += md.len();
             }
         }
-        // Try to remove now-empty dirs (ignores failures for locked leftovers).
-        let _ = fs::remove_dir_all(path);
+        // Sweep the shells of any now-empty directories (children first).
+        // remove_dir() only succeeds on empty dirs, so nothing is force-deleted.
+        for entry in WalkDir::new(path)
+            .contents_first(true)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if entry.file_type().is_dir() {
+                let _ = fs::remove_dir(entry.path());
+            }
+        }
         Ok((removed, freed))
     } else if trash::delete(path).is_ok() {
         Ok((1, size))
@@ -241,9 +280,10 @@ pub fn clean(options: PrivacyOptions) -> PrivacyReport {
                             report.items_removed += 1;
                             report.bytes_freed += file.metadata().map(|m| m.len()).unwrap_or(0);
                         }
-                        Err(_) => report
-                            .failures
-                            .push(format!("{}: cookies are locked — close the browser first.", browser.name)),
+                        Err(_) => report.failures.push(format!(
+                            "{}: cookies are locked — close the browser first.",
+                            browser.name
+                        )),
                     }
                 }
             }
@@ -257,9 +297,10 @@ pub fn clean(options: PrivacyOptions) -> PrivacyReport {
                             report.items_removed += 1;
                             report.bytes_freed += file.metadata().map(|m| m.len()).unwrap_or(0);
                         }
-                        Err(_) => report
-                            .failures
-                            .push(format!("{}: history is locked — close the browser first.", browser.name)),
+                        Err(_) => report.failures.push(format!(
+                            "{}: history is locked — close the browser first.",
+                            browser.name
+                        )),
                     }
                 }
             }
@@ -267,4 +308,28 @@ pub fn clean(options: PrivacyOptions) -> PrivacyReport {
     }
 
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dir_size_sums_the_tree() {
+        let root =
+            std::env::temp_dir().join(format!("vulture-test-browsers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("a.bin"), vec![0u8; 30]).unwrap();
+        fs::write(root.join("nested").join("b.bin"), vec![0u8; 70]).unwrap();
+
+        assert_eq!(dir_size(std::slice::from_ref(&root)), 100);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dir_size_of_missing_path_is_zero() {
+        let missing = PathBuf::from(r"C:\definitely\not\a\real\path\vulture");
+        assert_eq!(dir_size(&[missing]), 0);
+    }
 }

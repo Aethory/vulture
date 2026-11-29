@@ -7,19 +7,33 @@ mod core;
 mod icon;
 mod theme;
 mod ui;
+mod window;
 
 fn main() -> eframe::Result<()> {
     // Headless mode used by the Windows scheduled task.
     if std::env::args().any(|a| a == "--auto-clean") {
-        std::process::exit(if core::auto_clean::run() { 0 } else { 1 });
+        let report = core::auto_clean::run();
+        println!("vulture --auto-clean: {}", report.summary());
+        if !report.failures.is_empty() {
+            eprintln!("{} item(s) locked or failed", report.failures.len());
+        }
+        std::process::exit(if report.failures.is_empty() { 0 } else { 1 });
+    }
+
+    // Fit the window to the screen so nothing spills off the edges.
+    window::become_dpi_aware();
+    let placement = window::placement();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Vulture — PC Care")
+        .with_inner_size(placement.inner_size)
+        .with_min_inner_size(placement.min_inner_size)
+        .with_icon(icon::app_icon());
+    if let Some(pos) = placement.position {
+        viewport = viewport.with_position(pos);
     }
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Vulture — PC Care")
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([980.0, 640.0])
-            .with_icon(icon::app_icon()),
+        viewport,
         ..Default::default()
     };
 

@@ -47,6 +47,12 @@ struct DisabledEntry {
     location: StartupLocation,
     /// Original full path for StartupFolder entries (the file was moved away).
     folder_backup: Option<PathBuf>,
+    /// Registry value type name (e.g. "REG_EXPAND_SZ"), if this came from a Run key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reg_type: Option<String>,
+    /// Raw registry value bytes, preserving the exact original type on restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reg_bytes: Option<Vec<u8>>,
 }
 
 fn backup_path() -> PathBuf {
@@ -85,7 +91,9 @@ fn startup_folder() -> PathBuf {
 fn registry_root(location: &StartupLocation) -> Option<RegKey> {
     match location {
         StartupLocation::HkcuRun => Some(RegKey::predef(HKEY_CURRENT_USER)),
-        StartupLocation::HklmRun | StartupLocation::HklmRunWow64 => Some(RegKey::predef(HKEY_LOCAL_MACHINE)),
+        StartupLocation::HklmRun | StartupLocation::HklmRunWow64 => {
+            Some(RegKey::predef(HKEY_LOCAL_MACHINE))
+        }
         StartupLocation::StartupFolder => None,
     }
 }
@@ -94,7 +102,9 @@ fn registry_subkey(location: &StartupLocation) -> &'static str {
     match location {
         StartupLocation::HkcuRun => r"Software\Microsoft\Windows\CurrentVersion\Run",
         StartupLocation::HklmRun => r"Software\Microsoft\Windows\CurrentVersion\Run",
-        StartupLocation::HklmRunWow64 => r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+        StartupLocation::HklmRunWow64 => {
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+        }
         StartupLocation::StartupFolder => "",
     }
 }
@@ -167,7 +177,11 @@ pub fn list() -> Vec<StartupEntry> {
         });
     }
 
-    entries.sort_by(|a, b| b.enabled.cmp(&a.enabled).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries.sort_by(|a, b| {
+        b.enabled
+            .cmp(&a.enabled)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     entries
 }
 
@@ -200,6 +214,8 @@ fn disable_entry(entry: &StartupEntry) -> Result<(), String> {
                 command: entry.command.clone(),
                 location: entry.location.clone(),
                 folder_backup: Some(dst),
+                reg_type: None,
+                reg_bytes: None,
             });
         }
         _ => {
@@ -207,17 +223,22 @@ fn disable_entry(entry: &StartupEntry) -> Result<(), String> {
             let subkey = registry_subkey(&entry.location);
             let key = root
                 .open_subkey_with_flags(subkey, KEY_WRITE | KEY_READ)
-                .map_err(|e| format!("No access to this registry key — run Vulture as administrator. ({e})"))?;
+                .map_err(|e| {
+                    format!("No access to this registry key — run Vulture as administrator. ({e})")
+                })?;
             let value: winreg::RegValue = key
                 .get_raw_value(&entry.name)
                 .map_err(|e| format!("Could not read the value before removing it: {e}"))?;
-            key.delete_value(&entry.name)
-                .map_err(|e| format!("Could not remove the value — run Vulture as administrator. ({e})"))?;
+            key.delete_value(&entry.name).map_err(|e| {
+                format!("Could not remove the value — run Vulture as administrator. ({e})")
+            })?;
             backup.entries.push(DisabledEntry {
                 name: entry.name.clone(),
                 command: reg_value_to_command(&value),
                 location: entry.location.clone(),
                 folder_backup: None,
+                reg_type: Some(format!("{:?}", value.vtype)),
+                reg_bytes: Some(value.bytes.to_vec()),
             });
         }
     }
@@ -248,17 +269,88 @@ fn enable_entry(entry: &StartupEntry) -> Result<(), String> {
             fs::rename(&src, &dst).map_err(|e| format!("Could not restore the shortcut: {e}"))?;
         }
         _ => {
+            use winreg::RegValue;
             let root = registry_root(&record.location).ok_or("Unknown registry hive.")?;
             let subkey = registry_subkey(&record.location);
             let key = root
                 .open_subkey_with_flags(subkey, KEY_WRITE)
-                .map_err(|e| format!("No access to this registry key — run Vulture as administrator. ({e})"))?;
-            key.set_value(&record.name, &record.command)
-                .map_err(|e| format!("Could not restore the value: {e}"))?;
+                .map_err(|e| {
+                    format!("No access to this registry key — run Vulture as administrator. ({e})")
+                })?;
+            match &record.reg_bytes {
+                // Restore the exact original value type and payload when we have it.
+                Some(bytes) => {
+                    let vtype = match record.reg_type.as_deref() {
+                        Some("REG_EXPAND_SZ") => winreg::enums::REG_EXPAND_SZ,
+                        Some("REG_MULTI_SZ") => winreg::enums::REG_MULTI_SZ,
+                        Some("REG_BINARY") => winreg::enums::REG_BINARY,
+                        Some("REG_DWORD") => winreg::enums::REG_DWORD,
+                        Some("REG_QWORD") => winreg::enums::REG_QWORD,
+                        _ => winreg::enums::REG_SZ,
+                    };
+                    key.set_raw_value(
+                        &record.name,
+                        &RegValue {
+                            vtype,
+                            bytes: std::borrow::Cow::Borrowed(bytes.as_slice()),
+                        },
+                    )
+                    .map_err(|e| format!("Could not restore the value: {e}"))?;
+                }
+                // Legacy backup (pre-v1 backup files): fall back to a plain string.
+                None => key
+                    .set_value(&record.name, &record.command)
+                    .map_err(|e| format!("Could not restore the value: {e}"))?,
+            }
         }
     }
 
     backup.entries.remove(pos);
     save_backup(&backup);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16le(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn reg_value_to_command_decodes_utf16le_and_trims_nulls() {
+        let mut bytes = utf16le(r"C:\Tools\app.exe --flag");
+        bytes.extend_from_slice(&[0, 0]);
+        let value = winreg::RegValue {
+            vtype: winreg::enums::REG_SZ,
+            bytes: std::borrow::Cow::Owned(bytes),
+        };
+        assert_eq!(reg_value_to_command(&value), r"C:\Tools\app.exe --flag");
+    }
+
+    #[test]
+    fn disabled_entry_roundtrips_through_json() {
+        let json = r#"{"entries":[{"name":"TestApp","command":"C:\\app.exe","location":"HkcuRun","folder_backup":null,"reg_type":"REG_EXPAND_SZ","reg_bytes":[65,0,0,0]}]}"#;
+        let backup: DisabledBackup = serde_json::from_str(json).unwrap();
+        assert_eq!(backup.entries.len(), 1);
+        assert_eq!(backup.entries[0].reg_type.as_deref(), Some("REG_EXPAND_SZ"));
+        assert_eq!(
+            backup.entries[0].reg_bytes.as_deref(),
+            Some(&[65u8, 0, 0, 0][..])
+        );
+
+        let encoded = serde_json::to_string(&backup).unwrap();
+        let decoded: DisabledBackup = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.entries[0].name, "TestApp");
+    }
+
+    #[test]
+    fn legacy_backup_without_raw_fields_still_deserializes() {
+        let json = r#"{"entries":[{"name":"Old","command":"C:\\old.exe","location":"HkcuRun","folder_backup":null}]}"#;
+        let backup: DisabledBackup = serde_json::from_str(json).unwrap();
+        assert_eq!(backup.entries.len(), 1);
+        assert!(backup.entries[0].reg_bytes.is_none());
+        assert!(backup.entries[0].reg_type.is_none());
+    }
 }

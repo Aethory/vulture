@@ -12,6 +12,9 @@ use sysinfo::System;
 const REFRESH: Duration = Duration::from_millis(2_500);
 /// How often the worker checks for commands.
 const TICK: Duration = Duration::from_millis(120);
+/// Below this content width the tab stacks its columns instead of
+/// sitting side by side — otherwise the process table runs off-screen.
+const WIDE_AT: f32 = 820.0;
 
 enum Command {
     Boost,
@@ -24,6 +27,7 @@ enum Action {
     Ended(String, Result<(), String>),
 }
 
+#[derive(Default)]
 pub struct MemoryTab {
     stats: Option<MemoryStats>,
     stats_rx: Option<Receiver<MemoryStats>>,
@@ -33,21 +37,6 @@ pub struct MemoryTab {
     boost_note: Option<String>,
     kill_error: Option<String>,
     confirm_kill: Option<(u32, Instant)>,
-}
-
-impl Default for MemoryTab {
-    fn default() -> Self {
-        Self {
-            stats: None,
-            stats_rx: None,
-            action_rx: None,
-            cmd_tx: None,
-            boosting: false,
-            boost_note: None,
-            kill_error: None,
-            confirm_kill: None,
-        }
-    }
 }
 
 impl MemoryTab {
@@ -153,7 +142,8 @@ impl MemoryTab {
                 match action {
                     Action::Boosted(trimmed) => {
                         self.boosting = false;
-                        self.boost_note = Some(format!("Working sets trimmed on {trimmed} processes."));
+                        self.boost_note =
+                            Some(format!("Working sets trimmed on {trimmed} processes."));
                     }
                     Action::Ended(name, Ok(())) => {
                         self.boost_note = Some(format!("Ended '{name}'."));
@@ -173,158 +163,263 @@ impl MemoryTab {
         }
 
         theme::heading(ui, "RAM Booster");
-        theme::subtitle(ui, "Flush what's cached for speed — ending tasks is on you.");
+        theme::subtitle(
+            ui,
+            "Flush what's cached for speed — ending tasks is on you.",
+        );
         ui.add_space(14.0);
 
         let Some(stats) = self.stats.clone() else {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(egui::RichText::new("Reading the process table…").strong().color(theme::INK));
+                ui.label(
+                    egui::RichText::new("Reading the process table…")
+                        .strong()
+                        .color(theme::INK),
+                );
             });
             return;
         };
 
-        let fraction = stats.used_bytes as f32 / stats.total_bytes.max(1) as f32;
-
-        ui.horizontal(|ui| {
-            // Left column — big usage card + boost
-            ui.allocate_ui(egui::vec2(ui.available_width() * 0.42, ui.available_height()), |ui| {
-                theme::card(ui, |ui| {
-                    theme::section_label(ui, "Memory in use");
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} / {}",
-                            fmt_bytes(stats.used_bytes).replace('i', ""),
-                            fmt_gb(stats.total_bytes)
-                        ))
-                        .font(egui::FontId::proportional(30.0))
-                        .strong()
-                        .color(theme::INK),
-                    );
-                    ui.add_space(8.0);
-                    theme::meter(ui, fraction, accent, "memory");
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        theme::stat_tile(ui, "CPU", &format!("{:.0}%", stats.cpu_percent), "global", theme::INK);
-                        theme::stat_tile(ui, "Uptime", &fmt_uptime(stats.uptime_secs), "since boot", theme::INK);
-                    });
+        let wide = ui.available_width() >= WIDE_AT;
+        if wide {
+            let left_w = ((ui.available_width() - 18.0) * 0.40).max(300.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui(egui::vec2(left_w, ui.available_height()), |ui| {
+                    self.overview(ui, &stats, accent);
                 });
-
-                ui.add_space(12.0);
-
+                ui.add_space(4.0);
                 theme::card(ui, |ui| {
-                    theme::section_label(ui, "Quick boost");
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Trims the working set of every background process. Windows re-pages what's needed on demand — your apps won't crash, they'll just breathe.",
-                        )
-                        .small()
-                        .color(theme::MUTED),
-                    );
-                    ui.add_space(10.0);
-                    if self.boosting {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(egui::RichText::new("Trimming…").strong().color(theme::INK));
-                        });
-                    } else if theme::primary_button(ui, "⚡ Boost now", accent).clicked() {
-                        self.request_boost();
-                    }
-                    if let Some(note) = &self.boost_note {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(format!("✓ {note}")).strong().color(theme::GREEN));
-                    }
-                    if let Some(err) = &self.kill_error {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(format!("! {err}")).strong().color(theme::RED));
-                    }
+                    self.process_table(ui, &stats);
                 });
             });
-
-            ui.add_space(6.0);
-
-            // Right column — process table
+        } else {
+            // Narrow window: stack the panels so nothing runs off the edge.
+            self.overview(ui, &stats, accent);
+            ui.add_space(12.0);
             theme::card(ui, |ui| {
+                self.process_table(ui, &stats);
+            });
+        }
+    }
+
+    /// Usage meter, vitals and the boost button.
+    fn overview(&mut self, ui: &mut egui::Ui, stats: &MemoryStats, accent: egui::Color32) {
+        let fraction = stats.used_bytes as f32 / stats.total_bytes.max(1) as f32;
+
+        theme::card(ui, |ui| {
+            theme::section_label(ui, "Memory in use");
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} / {}",
+                    fmt_bytes(stats.used_bytes).replace('i', ""),
+                    fmt_gb(stats.total_bytes)
+                ))
+                .font(egui::FontId::proportional(28.0))
+                .strong()
+                .color(theme::INK),
+            );
+            ui.add_space(8.0);
+            theme::meter(ui, fraction, accent, "memory");
+            ui.add_space(10.0);
+            theme::stat_row(
+                ui,
+                &[
+                    theme::StatTile {
+                        label: "CPU",
+                        value: format!("{:.0}%", stats.cpu_percent),
+                        sub: "global".to_string(),
+                        color: theme::INK,
+                    },
+                    theme::StatTile {
+                        label: "Uptime",
+                        value: fmt_uptime(stats.uptime_secs),
+                        sub: "since boot".to_string(),
+                        color: theme::INK,
+                    },
+                ],
+            );
+        });
+
+        ui.add_space(12.0);
+
+        theme::card(ui, |ui| {
+            theme::section_label(ui, "Quick boost");
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Trims the working set of every background process. Windows re-pages what's needed on demand — your apps won't crash, they'll just breathe.",
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+            ui.add_space(10.0);
+            if self.boosting {
                 ui.horizontal(|ui| {
-                    theme::section_label(ui, "Memory hogs — top 40");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::ghost_button(ui, "↻ Refresh").clicked() {
-                            self.request_refresh();
-                        }
-                    });
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Trimming…").strong().color(theme::INK));
                 });
-                ui.add_space(6.0);
+            } else if theme::primary_button(ui, "⚡ Boost now", accent).clicked() {
+                self.request_boost();
+            }
+            if let Some(note) = &self.boost_note {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!("✓ {note}"))
+                        .strong()
+                        .color(theme::GREEN),
+                );
+            }
+            if let Some(err) = &self.kill_error {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!("! {err}"))
+                        .strong()
+                        .color(theme::RED),
+                );
+            }
+        });
+    }
 
-                egui::Grid::new("proc-grid")
-                    .num_columns(4)
-                    .spacing([18.0, 6.0])
-                    .striped(false)
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("PROCESS").small().strong().color(theme::MUTED));
-                        ui.label(egui::RichText::new("MEMORY").small().strong().color(theme::MUTED));
-                        ui.label(egui::RichText::new("CPU").small().strong().color(theme::MUTED));
-                        ui.label(egui::RichText::new("").small());
-                        ui.end_row();
+    /// The process table. Every column has a fixed width so the layout
+    /// never spills past the card, no matter how narrow the window gets.
+    fn process_table(&mut self, ui: &mut egui::Ui, stats: &MemoryStats) {
+        ui.horizontal(|ui| {
+            theme::section_label(ui, "Memory hogs — top 40");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::ghost_button(ui, "↻ Refresh").clicked() {
+                    self.request_refresh();
+                }
+            });
+        });
+        ui.add_space(6.0);
 
-                        for proc in &stats.processes {
-                            ui.horizontal(|ui| {
-                                theme::tag(ui, &format!("#{}", proc.pid));
-                                ui.label(
-                                    egui::RichText::new(truncate(&proc.name, 34))
-                                        .font(egui::FontId::monospace(12.0))
-                                        .strong()
-                                        .color(theme::INK),
-                                );
-                            });
-                            ui.label(
+        let pid_w = 52.0;
+        let mem_w = 78.0;
+        let cpu_w = 48.0;
+        let btn_w = 92.0;
+        // 4 gaps of 10 px between the 5 cells.
+        let name_w = (ui.available_width() - pid_w - mem_w - cpu_w - btn_w - 40.0).max(70.0);
+
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [pid_w, 15.0],
+                egui::Label::new(
+                    egui::RichText::new("PID")
+                        .small()
+                        .strong()
+                        .color(theme::MUTED),
+                ),
+            );
+            ui.add_sized(
+                [name_w, 15.0],
+                egui::Label::new(
+                    egui::RichText::new("PROCESS")
+                        .small()
+                        .strong()
+                        .color(theme::MUTED),
+                ),
+            );
+            ui.add_sized(
+                [mem_w, 15.0],
+                egui::Label::new(
+                    egui::RichText::new("MEMORY")
+                        .small()
+                        .strong()
+                        .color(theme::MUTED),
+                ),
+            );
+            ui.add_sized(
+                [cpu_w, 15.0],
+                egui::Label::new(
+                    egui::RichText::new("CPU")
+                        .small()
+                        .strong()
+                        .color(theme::MUTED),
+                ),
+            );
+            ui.add_sized([btn_w, 15.0], egui::Label::new(egui::RichText::new("")));
+        });
+        ui.separator();
+
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for proc in &stats.processes {
+                    ui.horizontal(|ui| {
+                        theme::tag(ui, &format!("#{}", proc.pid));
+                        ui.add_sized(
+                            [name_w, 16.0],
+                            egui::Label::new(
+                                egui::RichText::new(&proc.name)
+                                    .font(egui::FontId::monospace(12.0))
+                                    .strong()
+                                    .color(theme::INK),
+                            )
+                            .truncate(),
+                        );
+                        ui.add_sized(
+                            [mem_w, 16.0],
+                            egui::Label::new(
                                 egui::RichText::new(fmt_bytes(proc.memory_bytes).replace('i', ""))
                                     .font(egui::FontId::monospace(12.0))
                                     .color(theme::INK),
-                            );
-                            ui.label(
+                            ),
+                        );
+                        ui.add_sized(
+                            [cpu_w, 16.0],
+                            egui::Label::new(
                                 egui::RichText::new(format!("{:.1}%", proc.cpu_percent))
                                     .font(egui::FontId::monospace(12.0))
                                     .color(theme::MUTED),
-                            );
-                            let waiting =
-                                matches!(&self.confirm_kill, Some((pid, _)) if *pid == proc.pid);
-                            let label = if waiting { "CONFIRM END?" } else { "END TASK" };
-                            let clicked = if waiting {
-                                theme::danger_button(ui, label).clicked()
-                            } else {
-                                ui.add(
-                                    egui::Button::new(
-                                        egui::RichText::new(label).small().strong().color(theme::RED),
-                                    )
-                                    .fill(egui::Color32::TRANSPARENT)
-                                    .stroke(egui::Stroke::new(1.5, theme::RED))
-                                    .corner_radius(egui::CornerRadius::same(4)),
+                            ),
+                        );
+
+                        let waiting =
+                            matches!(&self.confirm_kill, Some((pid, _)) if *pid == proc.pid);
+                        let clicked = if waiting {
+                            ui.add_sized(
+                                [btn_w, 26.0],
+                                egui::Button::new(
+                                    egui::RichText::new("CONFIRM END?")
+                                        .small()
+                                        .strong()
+                                        .color(theme::PAPER),
                                 )
-                                .clicked()
-                            };
-                            if clicked {
-                                if waiting {
-                                    self.confirm_kill = None;
-                                    self.request_kill(proc.clone());
-                                } else {
-                                    self.confirm_kill = Some((proc.pid, Instant::now()));
-                                    self.kill_error = None;
-                                }
+                                .fill(theme::RED)
+                                .stroke(egui::Stroke::new(1.5, theme::INK))
+                                .corner_radius(egui::CornerRadius::same(4)),
+                            )
+                            .clicked()
+                        } else {
+                            ui.add_sized(
+                                [btn_w, 26.0],
+                                egui::Button::new(
+                                    egui::RichText::new("END TASK")
+                                        .small()
+                                        .strong()
+                                        .color(theme::RED),
+                                )
+                                .fill(egui::Color32::TRANSPARENT)
+                                .stroke(egui::Stroke::new(1.5, theme::RED))
+                                .corner_radius(egui::CornerRadius::same(4)),
+                            )
+                            .clicked()
+                        };
+                        if clicked {
+                            if waiting {
+                                self.confirm_kill = None;
+                                self.request_kill(proc.clone());
+                            } else {
+                                self.confirm_kill = Some((proc.pid, Instant::now()));
+                                self.kill_error = None;
                             }
-                            ui.end_row();
                         }
                     });
+                    ui.add_space(3.0);
+                }
             });
-        });
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() > max {
-        format!("{}…", s.chars().take(max - 1).collect::<String>())
-    } else {
-        s.to_string()
     }
 }

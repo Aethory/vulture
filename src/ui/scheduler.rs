@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+#[derive(Default)]
 pub struct SchedulerTab {
     enabled: Option<bool>,
     message: Option<(bool, String)>,
@@ -16,20 +17,6 @@ pub struct SchedulerTab {
     /// What the user asked for while the task was running.
     pending: Option<bool>,
     busy: bool,
-}
-
-impl Default for SchedulerTab {
-    fn default() -> Self {
-        Self {
-            enabled: None,
-            message: None,
-            logs: Vec::new(),
-            open_log: None,
-            rx: None,
-            pending: None,
-            busy: false,
-        }
-    }
 }
 
 impl SchedulerTab {
@@ -98,7 +85,8 @@ impl SchedulerTab {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.busy = false;
                     self.rx = None;
-                    self.message = Some((false, "The scheduler call failed unexpectedly.".to_string()));
+                    self.message =
+                        Some((false, "The scheduler call failed unexpectedly.".to_string()));
                 }
             }
         }
@@ -107,7 +95,10 @@ impl SchedulerTab {
         }
 
         theme::heading(ui, "Auto Clean");
-        theme::subtitle(ui, "Vulture, working while you sleep. A daily 02:30 sweep — no taps required.");
+        theme::subtitle(
+            ui,
+            "Vulture, working while you sleep. A daily 02:30 sweep — no taps required.",
+        );
         ui.add_space(14.0);
 
         if let Some((ok, msg)) = &self.message {
@@ -132,9 +123,11 @@ impl SchedulerTab {
                             .color(theme::INK),
                     );
                     ui.label(
-                        egui::RichText::new("Windows Task Scheduler · task name “Vulture Auto Clean”")
-                            .small()
-                            .color(theme::MUTED),
+                        egui::RichText::new(
+                            "Windows Task Scheduler · task name “Vulture Auto Clean”",
+                        )
+                        .small()
+                        .color(theme::MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -200,15 +193,27 @@ impl SchedulerTab {
                 ui.add_space(6.0);
                 if self.logs.is_empty() {
                     ui.label(
-                        egui::RichText::new("No runs yet — the first nightly sweep will log itself here.")
-                            .small()
-                            .color(theme::MUTED),
+                        egui::RichText::new(
+                            "No runs yet — the first nightly sweep will log itself here.",
+                        )
+                        .small()
+                        .color(theme::MUTED),
                     );
                 } else {
                     for log in &self.logs.clone() {
-                        let name = log.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        if ui.selectable_label(false, egui::RichText::new(&name).font(egui::FontId::monospace(10.5))).clicked() {
-                            let content = std::fs::read_to_string(log).unwrap_or_else(|e| format!("Could not read log: {e}"));
+                        let name = log
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui
+                            .selectable_label(
+                                false,
+                                egui::RichText::new(&name).font(egui::FontId::monospace(10.5)),
+                            )
+                            .clicked()
+                        {
+                            let content = std::fs::read_to_string(log)
+                                .unwrap_or_else(|e| format!("Could not read log: {e}"));
                             self.open_log = Some((name.clone(), content));
                         }
                     }
@@ -229,9 +234,15 @@ impl SchedulerTab {
                     });
                 });
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                    ui.label(egui::RichText::new(content.as_str()).font(egui::FontId::monospace(11.0)).color(theme::INK));
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(content.as_str())
+                                .font(egui::FontId::monospace(11.0))
+                                .color(theme::INK),
+                        );
+                    });
             });
             if !close {
                 self.open_log = Some((name, content));

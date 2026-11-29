@@ -8,6 +8,10 @@ use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+/// Below this content width the tab stacks its panels instead of sitting
+/// side by side — otherwise the plan card gets squeezed off-screen.
+const WIDE_AT: f32 = 900.0;
+
 enum CleanerMsg {
     ScanDone(Vec<CategoryScan>),
     CleanDone(scanner::CleanReport),
@@ -53,6 +57,7 @@ impl CleanerTab {
     }
 
     fn start_clean(&mut self) {
+        // Hand the worker its own copy of the scan.
         let snapshot = self.scans.clone().unwrap_or_default();
         let selected: Vec<CategoryId> = snapshot
             .iter()
@@ -110,7 +115,10 @@ impl CleanerTab {
         }
 
         theme::heading(ui, "Smart Clean");
-        theme::subtitle(ui, "Hand-pick the categories — everything is recoverable from the Recycle Bin.");
+        theme::subtitle(
+            ui,
+            "Hand-pick the categories — everything is recoverable from the Recycle Bin.",
+        );
         ui.add_space(14.0);
 
         if let Some(report) = &self.report {
@@ -140,50 +148,106 @@ impl CleanerTab {
         }
 
         let available = ui.available_width();
-        let left_w = available * 0.58;
-        ui.horizontal(|ui| {
-            ui.allocate_ui(egui::vec2(left_w, ui.available_height()), |ui| {
-                theme::card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        theme::section_label(ui, "Categories");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("NONE").clicked() {
-                                self.checked.clear();
-                            }
-                            if ui.small_button("ALL").clicked() {
-                                if let Some(scans) = &self.scans {
-                                    self.checked = scans.iter().map(|s| s.id).collect();
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
+        if available >= WIDE_AT {
+            let left_w = ((available - 18.0) * 0.58).max(380.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui(egui::vec2(left_w, ui.available_height()), |ui| {
+                    self.categories(ui);
+                });
+                ui.add_space(4.0);
+                ui.allocate_ui(
+                    egui::vec2(ui.available_width(), ui.available_height()),
+                    |ui| {
+                        self.plan(ui, accent);
+                    },
+                );
+            });
+        } else {
+            // Narrow window: stack the panels so nothing gets squeezed away.
+            self.categories(ui);
+            ui.add_space(12.0);
+            self.plan(ui, accent);
+        }
 
-                    if self.scans.is_none() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(egui::RichText::new("Scanning your drive…").strong().color(theme::INK));
-                        });
-                        return;
+        ui.add_space(12.0);
+
+        theme::card(ui, |ui| {
+            theme::section_label(ui, "Field manual");
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "• Vulture never permanently deletes — files land in the Recycle Bin.\n• Close your browsers first; their caches are locked while open.\n• Categories marked ADMIN need Vulture to run as administrator.",
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+        });
+    }
+
+    /// The list of cleanable categories with their sizes.
+    fn categories(&mut self, ui: &mut egui::Ui) {
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::section_label(ui, "Categories");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("NONE").clicked() {
+                        self.checked.clear();
                     }
+                    if ui.small_button("ALL").clicked() {
+                        if let Some(scans) = &self.scans {
+                            self.checked = scans.iter().map(|s| s.id).collect();
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
 
-                    egui::ScrollArea::vertical().max_height(ui.available_height() - 40.0).show(ui, |ui| {
-                        let scans = self.scans.as_mut().unwrap();
-                        for scan in scans.iter_mut() {
-                            let mut checked = self.checked.contains(&scan.id);
-                            ui.horizontal(|ui| {
-                                let response = ui.checkbox(
-                                    &mut checked,
-                                    egui::RichText::new(&scan.label).strong().color(theme::INK),
-                                );
-                                if response.changed() {
-                                    if checked {
-                                        self.checked.insert(scan.id);
-                                    } else {
-                                        self.checked.remove(&scan.id);
-                                    }
+            if self.scans.is_none() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new("Scanning your drive…")
+                            .strong()
+                            .color(theme::INK),
+                    );
+                });
+                return;
+            }
+
+            // The list gets its own scroll area so it never pushes the
+            // rest of the page off the bottom of the window.
+            let max_h = ui.available_height().clamp(240.0, 440.0);
+            egui::ScrollArea::vertical()
+                .max_height(max_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let inner_w = ui.available_width();
+                    // Room for the size / count / admin badge on the right.
+                    let meta_w = 210.0;
+                    let label_w = (inner_w - meta_w).max(90.0);
+
+                    let scans = self.scans.as_mut().unwrap();
+                    for scan in scans.iter_mut() {
+                        let mut checked = self.checked.contains(&scan.id);
+                        ui.horizontal(|ui| {
+                            let response = ui.checkbox(&mut checked, egui::RichText::new(""));
+                            if response.changed() {
+                                if checked {
+                                    self.checked.insert(scan.id);
+                                } else {
+                                    self.checked.remove(&scan.id);
                                 }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            }
+                            ui.add_sized(
+                                [label_w, 18.0],
+                                egui::Label::new(
+                                    egui::RichText::new(&scan.label).strong().color(theme::INK),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
                                     ui.label(
                                         egui::RichText::new(fmt_bytes(scan.bytes))
                                             .font(egui::FontId::proportional(14.0))
@@ -198,102 +262,101 @@ impl CleanerTab {
                                     if scan.needs_admin {
                                         theme::tag(ui, "admin");
                                     }
-                                });
-                            });
+                                },
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(26.0);
+                            ui.label(
+                                egui::RichText::new(&scan.description)
+                                    .small()
+                                    .color(theme::MUTED),
+                            );
+                        });
+                        if let Some(err) = &scan.error {
                             ui.horizontal(|ui| {
                                 ui.add_space(26.0);
-                                ui.label(egui::RichText::new(&scan.description).small().color(theme::MUTED));
+                                ui.label(
+                                    egui::RichText::new(format!("⚠ {err}"))
+                                        .small()
+                                        .color(theme::RED),
+                                );
                             });
-                            if let Some(err) = &scan.error {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(26.0);
-                                    ui.label(egui::RichText::new(format!("⚠ {err}")).small().color(theme::RED));
-                                });
-                            }
-                            ui.add_space(6.0);
                         }
-                    });
+                        ui.add_space(6.0);
+                    }
                 });
-            });
+        });
+    }
 
+    /// The summary of what is about to be cleaned, and the button that does it.
+    fn plan(&mut self, ui: &mut egui::Ui, accent: egui::Color32) {
+        theme::card(ui, |ui| {
+            theme::section_label(ui, "Cleaning plan");
             ui.add_space(6.0);
 
-            ui.allocate_ui(egui::vec2(ui.available_width(), ui.available_height()), |ui| {
-                // Plan card
-                theme::card(ui, |ui| {
-                    theme::section_label(ui, "Cleaning plan");
-                    ui.add_space(6.0);
-
-                    let (items, bytes) = self
-                        .scans
-                        .as_ref()
-                        .map(|scans| {
-                            scans
-                                .iter()
-                                .filter(|s| self.checked.contains(&s.id))
-                                .fold((0u64, 0u64), |(n, b), s| (n + s.items.len() as u64, b + s.bytes))
+            let (items, bytes) = self
+                .scans
+                .as_ref()
+                .map(|scans| {
+                    scans
+                        .iter()
+                        .filter(|s| self.checked.contains(&s.id))
+                        .fold((0u64, 0u64), |(n, b), s| {
+                            (n + s.items.len() as u64, b + s.bytes)
                         })
-                        .unwrap_or((0, 0));
+                })
+                .unwrap_or((0, 0));
 
+            ui.label(
+                egui::RichText::new(fmt_bytes(bytes))
+                    .font(egui::FontId::proportional(32.0))
+                    .strong()
+                    .color(theme::INK),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "across {items} files · {} categories",
+                    self.checked.len()
+                ))
+                .small()
+                .color(theme::MUTED),
+            );
+            ui.add_space(10.0);
+
+            // How much of everything we found this plan covers.
+            let total: u64 = self
+                .scans
+                .as_ref()
+                .map(|scans| scans.iter().map(|s| s.bytes).sum())
+                .unwrap_or(0);
+            if total > 0 {
+                theme::meter(ui, bytes as f32 / total as f32, accent, "clean-plan");
+            }
+            ui.add_space(12.0);
+
+            if self.busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
                     ui.label(
-                        egui::RichText::new(fmt_bytes(bytes))
-                            .font(egui::FontId::proportional(34.0))
+                        egui::RichText::new(format!("{}…", self.phase))
                             .strong()
                             .color(theme::INK),
                     );
-                    ui.label(
-                        egui::RichText::new(format!("across {items} files · {} categories", self.checked.len()))
-                            .color(theme::MUTED),
-                    );
-                    ui.add_space(10.0);
-
-                    // How much of everything we found this plan covers.
-                    let total: u64 = self
-                        .scans
-                        .as_ref()
-                        .map(|scans| scans.iter().map(|s| s.bytes).sum())
-                        .unwrap_or(0);
-                    if total > 0 {
-                        theme::meter(ui, bytes as f32 / total as f32, accent, "clean-plan");
-                    }
-                    ui.add_space(12.0);
-
-                    if self.busy {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(egui::RichText::new(format!("{}…", self.phase)).strong().color(theme::INK));
-                        });
-                    } else if items > 0 {
-                        if theme::primary_button(ui, "Clean selected", accent).clicked() {
-                            self.start_clean();
-                        }
-                    } else {
-                        ui.label(egui::RichText::new("Select at least one category.").color(theme::MUTED));
-                    }
-
-                    ui.add_space(8.0);
-                    ui.checkbox(
-                        &mut self.empty_bin,
-                        egui::RichText::new("Also empty the Recycle Bin").color(theme::MUTED),
-                    );
                 });
+            } else if items > 0 {
+                if theme::primary_button(ui, "Clean selected", accent).clicked() {
+                    self.start_clean();
+                }
+            } else {
+                ui.label(egui::RichText::new("Select at least one category.").color(theme::MUTED));
+            }
 
-                ui.add_space(12.0);
-
-                theme::card(ui, |ui| {
-                    theme::section_label(ui, "Field manual");
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "• Vulture never permanently deletes — files land in the Recycle Bin.\n• Close your browsers first; their caches are locked while open.\n• Categories marked ADMIN need Vulture to run as administrator.",
-                        )
-                        .small()
-                        .color(theme::MUTED),
-                    );
-                });
-            });
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut self.empty_bin,
+                egui::RichText::new("Also empty the Recycle Bin").color(theme::MUTED),
+            );
         });
     }
 }
-
-

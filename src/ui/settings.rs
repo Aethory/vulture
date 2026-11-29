@@ -3,18 +3,10 @@
 use crate::anim::ease_out;
 use crate::theme;
 
+#[derive(Default)]
 pub struct SettingsTab {
     confirm_reset: bool,
     note: Option<String>,
-}
-
-impl Default for SettingsTab {
-    fn default() -> Self {
-        Self {
-            confirm_reset: false,
-            note: None,
-        }
-    }
 }
 
 const ACCENTS: &[(&str, &str)] = &[("amber", "Amber"), ("teal", "Teal"), ("violet", "Violet")];
@@ -22,12 +14,14 @@ const ACCENTS: &[(&str, &str)] = &[("amber", "Amber"), ("teal", "Teal"), ("viole
 impl SettingsTab {
     /// A clickable colour swatch that lifts and glows on hover.
     fn swatch(ui: &mut egui::Ui, swatch: egui::Color32, label: &str, selected: bool) -> bool {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(84.0, 52.0), egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(84.0, 52.0), egui::Sense::click());
         let id = response.id;
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time_and_easing(id.with("hover"), response.hovered(), 0.18, ease_out);
+        let hover = ui.ctx().animate_bool_with_time_and_easing(
+            id.with("hover"),
+            response.hovered(),
+            0.18,
+            ease_out,
+        );
 
         let lift = hover * 2.0;
         let body = egui::Rect::from_min_size(rect.min - egui::vec2(0.0, lift), rect.size());
@@ -52,18 +46,17 @@ impl SettingsTab {
             egui::FontId::proportional(11.0),
             egui::Color32::PLACEHOLDER,
         );
-        painter.galley(
-            body.center() - galley.size() / 2.0,
-            galley,
-            theme::INK,
-        );
+        painter.galley(body.center() - galley.size() / 2.0, galley, theme::INK);
 
         response.clicked()
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, config: &mut crate::config::Config) {
         theme::heading(ui, "Settings");
-        theme::subtitle(ui, "Make Vulture yours. Nothing here phones home — there is no home.");
+        theme::subtitle(
+            ui,
+            "Make Vulture yours. Nothing here phones home — there is no home.",
+        );
         ui.add_space(14.0);
 
         ui.columns(2, |cols| {

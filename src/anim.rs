@@ -29,7 +29,9 @@ pub fn ease_in_out(t: f32) -> f32 {
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| -> u8 {
-        (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
     };
     Color32::from_rgba_unmultiplied(
         mix(a.r(), b.r()),
@@ -81,7 +83,12 @@ pub struct PointerFx {
 
 impl Default for PointerFx {
     fn default() -> Self {
-        Self { ring: None, ripples: Vec::new(), visibility: 0.0, enabled: true }
+        Self {
+            ring: None,
+            ripples: Vec::new(),
+            visibility: 0.0,
+            enabled: true,
+        }
     }
 }
 
@@ -145,7 +152,11 @@ impl PointerFx {
             let t = ((now - r.born) as f32 / RIPPLE_LIFE as f32).clamp(0.0, 1.0);
             let radius = 3.0 + ease_out(t) * RIPPLE_RADIUS;
             let alpha = (1.0 - t).powf(1.5) * 0.8;
-            painter.circle_stroke(r.pos, radius, Stroke::new(2.0, accent.gamma_multiply(alpha)));
+            painter.circle_stroke(
+                r.pos,
+                radius,
+                Stroke::new(2.0, accent.gamma_multiply(alpha)),
+            );
         }
 
         if let Some(ring) = self.ring {

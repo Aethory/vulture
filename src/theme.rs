@@ -31,6 +31,14 @@ const SHADOW_REST: f32 = 4.0;
 const SHADOW_MAX: f32 = 8.0;
 /// Room reserved for the shadow so it never overlaps the next widget.
 const SHADOW_MARGIN: i8 = 8;
+/// The chrome every card carries: the 16pt inner margin on both sides, the
+/// 2pt ink border on both sides and the 8pt the hard shadow needs on the
+/// right.
+const CARD_CHROME: f32 = 32.0 + 4.0 + SHADOW_MARGIN as f32;
+/// The narrowest a stat tile may get before a row has to break.
+const TILE_MIN_WIDTH: f32 = 148.0;
+/// The widest a stat tile gets — beyond that it only looks empty.
+const TILE_MAX_WIDTH: f32 = 190.0;
 /// Duration of the hover transition, in seconds.
 const HOVER_TIME: f32 = 0.18;
 /// Duration of the press transition, in seconds.
@@ -105,6 +113,19 @@ pub fn apply(ctx: &egui::Context, accent: Color32) {
 /// The slab grows and the border warms toward the accent as the pointer
 /// moves over the card.
 pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    card_inner(ui, None, add)
+}
+
+/// A card with a pinned outer width.
+///
+/// The content is squeezed into the space that is left after the margins,
+/// so long captions wrap instead of pushing the card over the edge of the
+/// window.
+pub fn card_width(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    card_inner(ui, Some(width), add)
+}
+
+fn card_inner(ui: &mut egui::Ui, width: Option<f32>, add: impl FnOnce(&mut egui::Ui)) {
     let accent = current_accent();
 
     // Reserve a slot *behind* the card so the hard shadow can be drawn once
@@ -124,16 +145,24 @@ pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         })
         .begin(ui);
 
-    add(&mut prepared.content_ui);
+    if let Some(width) = width {
+        // Pin the content to an exact width so the card is exactly as wide
+        // as we promised and its text wraps inside it.
+        let inner = (width - CARD_CHROME).max(48.0);
+        prepared.content_ui.set_max_width(inner);
+        prepared.content_ui.set_min_width(inner);
+    }
+
+    // Cards always stack their content vertically — even when the card
+    // itself sits inside a horizontal row. Without this the card would
+    // inherit the row's layout and lay its contents out side by side.
+    prepared.content_ui.vertical(|ui| add(ui));
 
     // A pure hover target — it never swallows clicks from the widgets inside.
     let response = prepared.allocate_space(ui);
     let rect = response.rect;
-    let anim_id = ui.make_persistent_id((
-        "card",
-        rect.min.x.round() as i32,
-        rect.min.y.round() as i32,
-    ));
+    let anim_id =
+        ui.make_persistent_id(("card", rect.min.x.round() as i32, rect.min.y.round() as i32));
     let hover = ui.ctx().animate_bool_with_time_and_easing(
         anim_id.with("hover"),
         response.hovered(),
@@ -144,7 +173,8 @@ pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     // The hard shadow: an ink slab peeking out of the bottom-right corner.
     let card_rect = prepared.frame.widget_rect(prepared.content_ui.min_rect());
     let push = SHADOW_REST + hover * (SHADOW_MAX - SHADOW_REST);
-    let shadow_rect = egui::Rect::from_min_max(card_rect.min, card_rect.max + egui::vec2(push, push));
+    let shadow_rect =
+        egui::Rect::from_min_max(card_rect.min, card_rect.max + egui::vec2(push, push));
     ui.painter().set(
         shadow_idx,
         egui::Shape::rect_filled(shadow_rect, CornerRadius::same(6), INK),
@@ -175,8 +205,10 @@ pub fn brutal_button(
         (galley.size().x + pad.x).max(min_size.x),
         (galley.size().y + pad.y).max(min_size.y),
     );
-    let (rect, response) =
-        ui.allocate_exact_size(body_size + egui::vec2(SHADOW_MAX, SHADOW_MAX), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        body_size + egui::vec2(SHADOW_MAX, SHADOW_MAX),
+        egui::Sense::click(),
+    );
     let id = response.id;
 
     let ctx = ui.ctx().clone();
@@ -219,7 +251,11 @@ pub fn brutal_button(
         CornerRadius::same(6),
         if enabled { INK } else { MUTED },
     ));
-    painter.add(egui::Shape::rect_filled(body, CornerRadius::same(6), body_fill));
+    painter.add(egui::Shape::rect_filled(
+        body,
+        CornerRadius::same(6),
+        body_fill,
+    ));
     painter.add(egui::Shape::rect_stroke(
         body,
         CornerRadius::same(6),
@@ -244,11 +280,16 @@ pub fn heading(ui: &mut egui::Ui, text: &str) {
     );
     // A short accent rule anchors the heading.
     let (_, rect) = ui.allocate_space(egui::vec2(52.0, 5.0));
-    ui.painter().rect_filled(rect, CornerRadius::same(3), current_accent());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(3), current_accent());
 }
 
 pub fn subtitle(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).font(FontId::proportional(13.0)).color(MUTED));
+    ui.label(
+        egui::RichText::new(text)
+            .font(FontId::proportional(13.0))
+            .color(MUTED),
+    );
 }
 
 pub fn section_label(ui: &mut egui::Ui, text: &str) {
@@ -296,8 +337,7 @@ pub fn ghost_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// A chunky ON/OFF pill — very neo-brutalism. The knob slides smoothly
 /// between the two ends.
 pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(58.0, 28.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(58.0, 28.0), egui::Sense::click());
     let id = response.id;
 
     let ctx = ui.ctx().clone();
@@ -310,11 +350,7 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui:
     );
 
     let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(14),
-        lerp_color(CARD_HI, accent, t),
-    );
+    painter.rect_filled(rect, CornerRadius::same(14), lerp_color(CARD_HI, accent, t));
     painter.rect_stroke(
         rect,
         CornerRadius::same(14),
@@ -339,17 +375,64 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> egui:
     response
 }
 
-pub fn stat_tile(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, value_color: Color32) {
-    card(ui, |ui| {
-        ui.set_min_size(egui::vec2(158.0, 92.0));
+/// A little number card: a caption, a big value and a quiet sub-line.
+pub struct StatTile {
+    pub label: &'static str,
+    pub value: String,
+    pub sub: String,
+    pub color: Color32,
+}
+
+/// Lays out stat tiles so they always fit the width they are given: the row
+/// breaks into more lines when the window gets narrow, and every tile is
+/// given exactly the width it needs — nothing spills over the edge.
+pub fn stat_row(ui: &mut egui::Ui, tiles: &[StatTile]) {
+    if tiles.is_empty() {
+        return;
+    }
+
+    let spacing = ui.spacing().item_spacing.x;
+    let avail = ui.available_width();
+    let cols =
+        (((avail + spacing) / (TILE_MIN_WIDTH + spacing)).floor() as usize).clamp(1, tiles.len());
+    // egui rounds widget positions to whole points, so leave a sliver of
+    // slack — otherwise a row can end up a fraction of a point too wide.
+    let per_col = (avail - spacing * (cols as f32 - 1.0)) / cols as f32;
+    let tile_w = (per_col.floor() - 0.5).clamp(0.0, TILE_MAX_WIDTH);
+
+    for chunk in tiles.chunks(cols) {
+        ui.horizontal(|ui| {
+            for tile in chunk {
+                stat_tile(ui, tile_w, tile);
+            }
+        });
+    }
+}
+
+/// A stat tile of a fixed width. Long captions wrap inside the tile rather
+/// than stretching it.
+pub fn stat_tile(ui: &mut egui::Ui, width: f32, tile: &StatTile) {
+    let inner = (width - CARD_CHROME).max(48.0);
+    card_width(ui, width, |ui| {
+        // Keep it compact enough that two tiles still fit in a narrow column.
+        ui.set_min_size(egui::vec2(inner, 88.0));
         ui.label(
-            egui::RichText::new(label.to_uppercase())
+            egui::RichText::new(tile.label.to_uppercase())
                 .font(FontId::proportional(10.0))
                 .strong()
                 .color(MUTED),
         );
-        ui.label(egui::RichText::new(value).font(FontId::proportional(24.0)).strong().color(value_color));
-        ui.label(egui::RichText::new(sub).font(FontId::proportional(11.0)).color(MUTED));
+        ui.label(
+            egui::RichText::new(&tile.value)
+                .font(FontId::proportional(22.0))
+                .strong()
+                .color(tile.color),
+        );
+        ui.label(
+            egui::RichText::new(&tile.sub)
+                .font(FontId::proportional(10.5))
+                .color(MUTED),
+        );
     });
 }
 
@@ -384,7 +467,14 @@ pub fn meter(ui: &mut egui::Ui, fraction: f32, accent: Color32, id_salt: impl As
 // Banners & tags
 // ---------------------------------------------------------------------------
 
-fn banner(ui: &mut egui::Ui, text: &str, fill: Color32, stroke: Color32, label: &str, ink: Color32) {
+fn banner(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: Color32,
+    stroke: Color32,
+    label: &str,
+    ink: Color32,
+) {
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(2.0, stroke))
@@ -434,7 +524,12 @@ pub fn tag(ui: &mut egui::Ui, text: &str) {
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text.to_uppercase()).font(FontId::proportional(9.0)).strong().color(PAPER));
+            ui.label(
+                egui::RichText::new(text.to_uppercase())
+                    .font(FontId::proportional(9.0))
+                    .strong()
+                    .color(PAPER),
+            );
         });
 }
 
@@ -453,4 +548,49 @@ pub fn shortcut_chip(ui: &mut egui::Ui, text: &str) {
                     .color(MUTED),
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Render a row of stat tiles at a given content width and report how
+    /// wide the row ended up. Used to keep the layout from spilling.
+    fn row_width(width: f32, count: usize) -> f32 {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut used = 0.0;
+        let mut output = ctx.run_ui(raw, |ui| {
+            let tiles: Vec<StatTile> = (0..count)
+                .map(|i| StatTile {
+                    label: "CPU",
+                    value: format!("{i}%"),
+                    sub: "of 121 GB on C:".to_string(),
+                    color: INK,
+                })
+                .collect();
+            stat_row(ui, &tiles);
+            used = ui.min_rect().width();
+        });
+        output.textures_delta.clear();
+        used
+    }
+
+    #[test]
+    fn stat_tiles_fit_their_row() {
+        for width in [900.0_f32, 700.0, 500.0, 320.0] {
+            let used = row_width(width, 4);
+            println!("width {width} -> row {used}");
+            assert!(
+                used <= width,
+                "tiles overflow at width {width}: used {used}"
+            );
+        }
+    }
 }

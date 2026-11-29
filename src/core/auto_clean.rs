@@ -5,8 +5,24 @@ use crate::core::{browsers, scanner};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Returns `true` when the run had zero failures (used for the exit code).
-pub fn run() -> bool {
+pub struct AutoCleanReport {
+    pub bytes_freed: u64,
+    pub files_removed: u64,
+    pub failures: Vec<String>,
+}
+
+impl AutoCleanReport {
+    /// One-line human summary, printed in headless mode and handy for the log.
+    pub fn summary(&self) -> String {
+        format!(
+            "removed {} files, freed {}",
+            self.files_removed,
+            humansize::format_size(self.bytes_freed, humansize::BINARY)
+        )
+    }
+}
+
+pub fn run() -> AutoCleanReport {
     // System junk worth auto-clearing (skip Prefetch/Update — too admin-y, too aggressive).
     let wanted = [
         scanner::CategoryId::WindowsTemp,
@@ -24,14 +40,22 @@ pub fn run() -> bool {
     let mut report = scanner::clean(&scans, &selected);
 
     // Browser caches only — cookies and history are never touched automatically.
-    let privacy = browsers::clean(browsers::PrivacyOptions { cache: true, cookies: false, history: false });
+    let privacy = browsers::clean(browsers::PrivacyOptions {
+        cache: true,
+        cookies: false,
+        history: false,
+    });
     report.files_removed += privacy.items_removed;
     report.bytes_freed += privacy.bytes_freed;
     report.failures.extend(privacy.failures);
 
     write_log(&report);
 
-    report.failures.is_empty()
+    AutoCleanReport {
+        bytes_freed: report.bytes_freed,
+        files_removed: report.files_removed,
+        failures: report.failures,
+    }
 }
 
 fn write_log(report: &scanner::CleanReport) {

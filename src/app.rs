@@ -1,6 +1,7 @@
 //! App shell — ink sidebar with the Vulture logo and tab routing.
 
-use crate::anim::{ease_in_out, ease_out, lerp_color, PointerFx};use crate::config::Config;
+use crate::anim::{ease_in_out, ease_out, lerp_color, PointerFx};
+use crate::config::Config;
 use crate::theme;
 use crate::ui;
 use egui::{FontId, Key, RichText, Stroke};
@@ -70,7 +71,8 @@ impl VultureApp {
         Self {
             tab: Tab::Dashboard,
             tab_changed_at: 0.0,
-            sys: System::new().expect("Vulture needs sysinfo to talk to Windows — it failed to start"),
+            sys: System::new()
+                .expect("Vulture needs sysinfo to talk to Windows — it failed to start"),
             config,
             fx,
             dashboard: ui::dashboard::DashboardTab::default(),
@@ -94,12 +96,14 @@ impl VultureApp {
     }
 
     fn paint_logo(ui: &mut egui::Ui, accent: egui::Color32) {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
         let id = response.id;
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time_and_easing(id.with("hover"), response.hovered(), 0.25, ease_out);
+        let hover = ui.ctx().animate_bool_with_time_and_easing(
+            id.with("hover"),
+            response.hovered(),
+            0.25,
+            ease_out,
+        );
 
         let painter = ui.painter();
         let lift = hover * 2.0;
@@ -255,7 +259,11 @@ impl eframe::App for VultureApp {
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(238.0)
-            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::same(14)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SIDEBAR)
+                    .inner_margin(egui::Margin::same(14)),
+            )
             .show(ui, |ui| {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -298,17 +306,18 @@ impl eframe::App for VultureApp {
                         .ctx()
                         .animate_value_with_time(id.with("y"), target_y, 0.24);
                     let x = active.min.x - 13.0;
-                    let rail = egui::Rect::from_min_size(
-                        egui::pos2(x, y - 15.0),
-                        egui::vec2(5.0, 30.0),
-                    );
-                    ui.painter().rect_filled(rail, egui::CornerRadius::same(3), accent);
+                    let rail =
+                        egui::Rect::from_min_size(egui::pos2(x, y - 15.0), egui::vec2(5.0, 30.0));
+                    ui.painter()
+                        .rect_filled(rail, egui::CornerRadius::same(3), accent);
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.horizontal(|ui| {
                         ui.hyperlink_to(
-                            RichText::new("github.com/aethory/vulture").small().color(theme::SIDEBAR_MUTED),
+                            RichText::new("github.com/aethory/vulture")
+                                .small()
+                                .color(theme::SIDEBAR_MUTED),
                             "https://github.com/aethory/vulture",
                         );
                     });
@@ -322,14 +331,22 @@ impl eframe::App for VultureApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::PAPER).inner_margin(egui::Margin::same(22)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PAPER)
+                    .inner_margin(egui::Margin::same(22)),
+            )
             .show(ui, |ui| {
                 // The incoming page fades and slides in.
                 ui.set_opacity(0.35 + 0.65 * eased);
                 ui.add_space((1.0 - slide) * 16.0);
-                egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                    match self.tab {
-                        Tab::Dashboard => self.dashboard.show(ui, &mut self.sys, &mut self.config, accent),
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| match self.tab {
+                        Tab::Dashboard => {
+                            self.dashboard
+                                .show(ui, &mut self.sys, &mut self.config, accent)
+                        }
                         Tab::Cleaner => self.cleaner.show(ui, &mut self.config, accent),
                         Tab::Startup => self.startup.show(ui, accent),
                         Tab::Memory => self.memory.show(ui, accent),
@@ -339,8 +356,7 @@ impl eframe::App for VultureApp {
                         Tab::Privacy => self.privacy.show(ui, accent),
                         Tab::Scheduler => self.scheduler.show(ui, accent),
                         Tab::Settings => self.settings.show(ui, &mut self.config),
-                    }
-                });
+                    });
             });
 
         // The trailing cursor ring and click ripples float above everything.

@@ -39,7 +39,7 @@ pub fn collect(sys: &mut System) -> MemoryStats {
             cpu_percent: p.cpu_usage(),
         })
         .collect();
-    processes.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+    processes.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
     processes.truncate(40);
 
     MemoryStats {
@@ -53,10 +53,24 @@ pub fn collect(sys: &mut System) -> MemoryStats {
 
 /// Names Windows either forbids terminating or that would take the desktop with them.
 const BLOCKED: &[&str] = &[
-    "system", "idle", "registry", "memory compression", "smss.exe", "csrss.exe",
-    "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "lsaiso.exe",
-    "svchost.exe", "dwm.exe", "fontdrvhost.exe", "explorer.exe", "vulture.exe",
-    "sihost.exe", "ctfmon.exe",
+    "system",
+    "idle",
+    "registry",
+    "memory compression",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "lsaiso.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "fontdrvhost.exe",
+    "explorer.exe",
+    "vulture.exe",
+    "sihost.exe",
+    "ctfmon.exe",
 ];
 
 fn is_blocked(name: &str) -> bool {
@@ -70,7 +84,9 @@ fn is_blocked(name: &str) -> bool {
 pub fn boost(sys: &System) -> usize {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
+    };
 
     let self_pid = std::process::id();
     let mut trimmed = 0usize;
@@ -84,7 +100,11 @@ pub fn boost(sys: &System) -> usize {
             continue;
         }
         unsafe {
-            if let Ok(handle) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, false, pid_u32) {
+            if let Ok(handle) = OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION,
+                false,
+                pid_u32,
+            ) {
                 if EmptyWorkingSet(handle).is_ok() {
                     trimmed += 1;
                 }
@@ -119,5 +139,39 @@ pub fn kill(target: &ProcInfo) -> Result<(), String> {
         let result = TerminateProcess(handle, 1);
         let _ = CloseHandle(handle);
         result.map_err(|e| format!("Windows refused to end '{}' ({e}).", target.name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn critical_processes_are_blocked() {
+        assert!(is_blocked("explorer.exe"));
+        assert!(is_blocked("LSASS.EXE"));
+        assert!(is_blocked("System"));
+        assert!(is_blocked("svchost.exe"));
+        assert!(!is_blocked("chrome.exe"));
+        assert!(!is_blocked("spotify.exe"));
+    }
+
+    #[test]
+    fn vulture_itself_cannot_be_killed_by_name() {
+        assert!(is_blocked("vulture.exe"));
+    }
+
+    #[test]
+    fn collect_returns_a_snapshot() {
+        let mut sys = System::new().expect("sysinfo");
+        let started = std::time::Instant::now();
+        let stats = collect(&mut sys);
+        println!(
+            "collected {} processes in {:?} (total {} bytes)",
+            stats.processes.len(),
+            started.elapsed(),
+            stats.total_bytes
+        );
+        assert!(stats.total_bytes > 0);
     }
 }
