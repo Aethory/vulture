@@ -1,6 +1,6 @@
 //! Duplicate Finder tab — BLAKE3 content hashing across a folder you choose.
 
-use crate::core::duplicates::{self, DupMsg, DuplicateReport};
+use crate::core::duplicates::{self, DupDeleteReport, DupMsg, DuplicateReport};
 use crate::theme;
 use crate::ui::fmt_bytes;
 use std::collections::HashSet;
@@ -14,6 +14,8 @@ pub struct DuplicatesTab {
     scanning: bool,
     cancel: Arc<AtomicBool>,
     rx: Option<mpsc::Receiver<DupMsg>>,
+    delete_rx: Option<mpsc::Receiver<DupDeleteReport>>,
+    deleting: bool,
     log: Vec<String>,
     report: Option<DuplicateReport>,
     selected: HashSet<PathBuf>,
@@ -29,6 +31,8 @@ impl Default for DuplicatesTab {
             scanning: false,
             cancel: Arc::new(AtomicBool::new(false)),
             rx: None,
+            delete_rx: None,
+            deleting: false,
             log: Vec::new(),
             report: None,
             selected: HashSet::new(),
@@ -52,6 +56,21 @@ impl DuplicatesTab {
         let cancel = self.cancel.clone();
         thread::spawn(move || {
             duplicates::scan(&root, cancel, tx);
+        });
+    }
+
+    /// Recycle-bin the selected copies — off the UI thread, it can take a while.
+    fn start_delete(&mut self) {
+        let paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.deleting = true;
+        let (tx, rx) = mpsc::channel();
+        self.delete_rx = Some(rx);
+        thread::spawn(move || {
+            let report = duplicates::delete(&paths);
+            let _ = tx.send(report);
         });
     }
 
@@ -83,6 +102,44 @@ impl DuplicatesTab {
             }
         }
         if self.scanning {
+            ui.ctx().request_repaint();
+        }
+
+        // Poll the delete worker.
+        if let Some(rx) = &self.delete_rx {
+            match rx.try_recv() {
+                Ok(report) => {
+                    self.deleting = false;
+                    self.delete_rx = None;
+                    let ok = report.failures.is_empty();
+                    self.message = Some((
+                        ok,
+                        format!(
+                            "Moved {} files to the Recycle Bin — freed {}.{}",
+                            report.files_removed,
+                            fmt_bytes(report.bytes_freed),
+                            if report.failures.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {} locked.", report.failures.len())
+                            }
+                        ),
+                    ));
+                    self.selected.clear();
+                    self.report = None;
+                    self.confirm_delete = false;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.deleting = false;
+                    self.delete_rx = None;
+                    self.message =
+                        Some((false, "The delete worker stopped unexpectedly.".to_string()));
+                    self.confirm_delete = false;
+                }
+            }
+        }
+        if self.deleting {
             ui.ctx().request_repaint();
         }
 
@@ -123,25 +180,7 @@ impl DuplicatesTab {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if theme::danger_button(ui, "Delete duplicates").clicked() {
-                            let paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
-                            let result = duplicates::delete(&paths);
-                            let ok = result.failures.is_empty();
-                            self.message = Some((
-                                ok,
-                                format!(
-                                    "Moved {} files to the Recycle Bin — freed {}.{}",
-                                    result.files_removed,
-                                    fmt_bytes(result.bytes_freed),
-                                    if result.failures.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" {} locked.", result.failures.len())
-                                    }
-                                ),
-                            ));
-                            self.selected.clear();
-                            self.report = None;
-                            self.confirm_delete = false;
+                            self.start_delete();
                         }
                         if theme::ghost_button(ui, "Keep everything").clicked() {
                             self.confirm_delete = false;
@@ -199,13 +238,19 @@ impl DuplicatesTab {
             });
             if self.scanning && !self.log.is_empty() {
                 ui.add_space(8.0);
-                for line in &self.log {
-                    ui.label(
-                        egui::RichText::new(line)
-                            .font(egui::FontId::monospace(10.5))
-                            .color(theme::MUTED),
-                    );
-                }
+                egui::Frame::new()
+                    .fill(theme::INK)
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        for line in &self.log {
+                            ui.label(
+                                egui::RichText::new(line)
+                                    .font(egui::FontId::monospace(10.5))
+                                    .color(theme::PAPER),
+                            );
+                        }
+                    });
             }
         });
         ui.add_space(12.0);
@@ -213,12 +258,13 @@ impl DuplicatesTab {
         let Some(report) = &self.report else {
             return;
         };
-        if let Some(err) = &report.error {
-            theme::error_banner(ui, &format!("Scan failed: {err}"));
-            return;
-        }
         if report.cancelled {
-            theme::info_banner(ui, "Scan cancelled.");
+            theme::info_banner(ui, "Scan cancelled — showing what was found so far.");
+            ui.add_space(8.0);
+        }
+        if let Some(err) = &report.error {
+            theme::error_banner(ui, &format!("The scan failed: {err}"));
+            ui.add_space(8.0);
             return;
         }
         if report.groups.is_empty() {
@@ -298,14 +344,19 @@ impl DuplicatesTab {
                 .id_salt(("dup-group", i))
                 .default_open(i < 3)
                 .show(ui, |ui| {
-                    for path in &group.paths {
+                    for (index, path) in group.paths.iter().enumerate() {
                         let mut marked = selected.contains(path);
-                        ui.checkbox(
-                            &mut marked,
-                            egui::RichText::new(path.display().to_string())
-                                .font(egui::FontId::monospace(11.0))
-                                .color(theme::INK),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.checkbox(
+                                &mut marked,
+                                egui::RichText::new(path.display().to_string())
+                                    .font(egui::FontId::monospace(11.0))
+                                    .color(theme::INK),
+                            );
+                            if index == 0 {
+                                theme::tag(ui, "keep");
+                            }
+                        });
                         if marked {
                             selected.insert(path.clone());
                         } else {

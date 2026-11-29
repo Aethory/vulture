@@ -1,6 +1,6 @@
 //! Startup Manager tab — registry Run keys + the Startup folder.
 
-use crate::core::startup::{self, StartupEntry, StartupLocation};
+use crate::core::startup::{self, StartupEntry};
 use crate::theme;
 
 #[derive(Default)]
@@ -55,13 +55,13 @@ impl StartupTab {
                 theme::card(ui, |ui| {
                     ui.horizontal(|ui| {
                         let mut on = entry.enabled;
-                        if toggle_switch(ui, &mut on, accent).clicked() {
+                        if theme::toggle_switch(ui, &mut on, accent).clicked() {
                             toggle = Some((i, on));
                         }
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(&entry.name).strong().color(theme::INK));
                             ui.label(
-                                egui::RichText::new(location_badge(&entry.location))
+                                egui::RichText::new(entry.location.label())
                                     .small()
                                     .color(theme::MUTED),
                             );
@@ -99,36 +99,10 @@ impl StartupTab {
     }
 }
 
-fn location_badge(loc: &StartupLocation) -> String {
-    loc.label().to_string()
-}
-
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() > max {
         format!("{}…", s.chars().take(max - 1).collect::<String>())
     } else {
         s.to_string()
     }
-}
-
-/// Chunky ON/OFF pill — very neo-brutalism.
-pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: egui::Color32) -> egui::Response {
-    let text = if *on { "ON" } else { "OFF" };
-    let fill = if *on { accent } else { theme::CARD_HI };
-    let response = ui.add(
-        egui::Button::new(
-            egui::RichText::new(text)
-                .font(egui::FontId::proportional(12.0))
-                .strong()
-                .color(theme::INK),
-        )
-        .fill(fill)
-        .stroke(egui::Stroke::new(2.0, theme::INK))
-        .corner_radius(egui::CornerRadius::same(16))
-        .min_size(egui::vec2(58.0, 28.0)),
-    );
-    if response.clicked() {
-        *on = !*on;
-    }
-    response
 }

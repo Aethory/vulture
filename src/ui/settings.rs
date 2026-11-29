@@ -1,5 +1,8 @@
 //! Settings tab — appearance, data folder, stats, about.
 
+use crate::anim::ease_out;
+use crate::theme;
+
 #[derive(Default)]
 pub struct SettingsTab {
     confirm_reset: bool,
@@ -9,9 +12,46 @@ pub struct SettingsTab {
 const ACCENTS: &[(&str, &str)] = &[("amber", "Amber"), ("teal", "Teal"), ("violet", "Violet")];
 
 impl SettingsTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, config: &mut crate::config::Config) {
-        use crate::theme;
+    /// A clickable colour swatch that lifts and glows on hover.
+    fn swatch(ui: &mut egui::Ui, swatch: egui::Color32, label: &str, selected: bool) -> bool {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(84.0, 52.0), egui::Sense::click());
+        let id = response.id;
+        let hover = ui.ctx().animate_bool_with_time_and_easing(
+            id.with("hover"),
+            response.hovered(),
+            0.18,
+            ease_out,
+        );
 
+        let lift = hover * 2.0;
+        let body = egui::Rect::from_min_size(rect.min - egui::vec2(0.0, lift), rect.size());
+        let painter = ui.painter();
+
+        // Hard shadow.
+        painter.rect_filled(
+            egui::Rect::from_min_max(body.min, body.max + egui::vec2(3.0, 3.0)),
+            egui::CornerRadius::same(6),
+            theme::INK,
+        );
+        painter.rect_filled(body, egui::CornerRadius::same(6), swatch);
+        painter.rect_stroke(
+            body,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(if selected { 3.5 } else { 2.0 }, theme::INK),
+            egui::StrokeKind::Middle,
+        );
+
+        let galley = ui.painter().layout_no_wrap(
+            label.to_uppercase(),
+            egui::FontId::proportional(11.0),
+            egui::Color32::PLACEHOLDER,
+        );
+        painter.galley(body.center() - galley.size() / 2.0, galley, theme::INK);
+
+        response.clicked()
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, config: &mut crate::config::Config) {
         theme::heading(ui, "Settings");
         theme::subtitle(
             ui,
@@ -28,30 +68,38 @@ impl SettingsTab {
                     for (key, label) in ACCENTS {
                         let swatch = theme::accent(key);
                         let selected = config.accent == *key;
-                        egui::Frame::new()
-                            .fill(swatch)
-                            .stroke(egui::Stroke::new(if selected { 3.0 } else { 2.0 }, theme::INK))
-                            .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(18, 14))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(label.to_uppercase())
-                                        .strong()
-                                        .color(theme::INK),
-                                );
-                            })
-                            .response
-                            .interact(egui::Sense::click())
-                            .clicked()
-                            .then(|| {
-                                config.accent = key.to_string();
-                                config.save();
-                            });
+                        if Self::swatch(ui, swatch, label, selected) {
+                            config.accent = key.to_string();
+                            config.save();
+                        }
                     }
                 });
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new("Used for buttons, highlights and the V.")
+                        .small()
+                        .color(theme::MUTED),
+                );
+
+                ui.add_space(14.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                theme::section_label(ui, "Motion");
+                ui.add_space(8.0);
+                let mut motion = config.cursor_fx;
+                ui.horizontal(|ui| {
+                    if theme::toggle_switch(ui, &mut motion, theme::current_accent()).changed() {
+                        config.cursor_fx = motion;
+                        config.save();
+                    }
+                    ui.label(
+                        egui::RichText::new("Trailing cursor ring and click ripples")
+                            .color(theme::INK),
+                    );
+                });
+                ui.label(
+                    egui::RichText::new("Turn it off if you prefer the plain Windows pointer.")
                         .small()
                         .color(theme::MUTED),
                 );
@@ -132,6 +180,22 @@ impl SettingsTab {
                     "Free forever — MIT licensed, always",
                 ] {
                     ui.label(egui::RichText::new(format!("•  {line}")).small().color(theme::INK));
+                }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+                theme::section_label(ui, "Shortcuts");
+                ui.add_space(6.0);
+                for (keys, what) in [
+                    ("Ctrl+1 … Ctrl+0", "Jump between tabs"),
+                    ("Space / Enter", "Activate the focused control"),
+                    ("Esc", "Close a dialog"),
+                ] {
+                    ui.horizontal(|ui| {
+                        theme::shortcut_chip(ui, keys);
+                        ui.label(egui::RichText::new(what).small().color(theme::MUTED));
+                    });
                 }
             });
         });

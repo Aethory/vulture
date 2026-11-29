@@ -135,6 +135,11 @@ impl PrivacyTab {
 
         // Browser cards
         let browsers = self.browsers.as_ref().unwrap();
+        let biggest = self
+            .sizes
+            .as_ref()
+            .map(|sizes| sizes.iter().copied().max().unwrap_or(1).max(1))
+            .unwrap_or(1);
         for (i, browser) in browsers.iter().enumerate() {
             let detected = browser.detected();
             theme::card(ui, |ui| {
@@ -185,6 +190,17 @@ impl PrivacyTab {
                         }
                     });
                 });
+                if detected {
+                    if let Some(sizes) = &self.sizes {
+                        ui.add_space(8.0);
+                        theme::meter(
+                            ui,
+                            sizes[i] as f32 / biggest as f32,
+                            accent,
+                            (&browser.name, i),
+                        );
+                    }
+                }
             });
             ui.add_space(8.0);
         }
