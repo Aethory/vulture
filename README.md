@@ -48,7 +48,13 @@ The binary lands in `target\release\vulture.exe`.
 
 ### Prebuilt binaries
 
-Watch the [Releases](https://github.com/aethory/vulture/releases) page — ready-made installers land there once the first release is cut.
+Grab the latest alpha from the [Releases](https://github.com/aethory/vulture/releases) page:
+
+- [**v1.0.0-alpha.1**](https://github.com/aethory/vulture/releases/tag/v1.0.0-alpha.1) — Windows 10/11 x64, a single self-contained `.exe`. No installer, no redistributable, no runtime to install.
+
+The binary isn't code-signed yet, so Windows SmartScreen warns on first launch —
+click **More info** → **Run anyway**. A proper installer and signing are on the
+roadmap.
 
 ## Auto-cleaning
 
